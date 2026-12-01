@@ -77,6 +77,21 @@ type Config struct {
 	// the first of Providers.
 	DefaultProvider string
 
+	// ChargeProviders are the gateways that collect one-off charges (see
+	// ChargeProvider), each a service of the application's own. The first is
+	// the one CreateCharge uses unless the request names another. A gateway
+	// that also sells plans is listed here and in Providers, as one value.
+	// Without any, CreateCharge answers ErrNoChargeProvider.
+	ChargeProviders []ChargeProvider
+
+	// Headless installs the module for its tables, its one-off charges and the
+	// gateways' notification address alone, with none of the screens: the
+	// account's and the admin's routes are not registered, no view has to be
+	// published and no sweep is scheduled. An application that sells no plan
+	// and only charges amounts it computed installs it this way, and then
+	// needs neither Providers nor Chrome.
+	Headless bool
+
 	// Listener is told what happened to an account's billing -- a
 	// subscription activated, renewed, past due, expired or canceled, an
 	// invoice paid -- inside the transaction that did it, so what it writes
@@ -178,7 +193,7 @@ func (c Config) Validate() error {
 	if c.PageSize < 0 || c.PageSize > MaxPageSize {
 		return fmt.Errorf("billing: Config.PageSize is %d, and has to be between 0 and %d, where 0 means %d", c.PageSize, MaxPageSize, DefaultPageSize)
 	}
-	if len(c.Providers) == 0 {
+	if len(c.Providers) == 0 && len(c.ChargeProviders) == 0 && !c.Headless {
 		return fmt.Errorf("billing: Config.Providers is empty: implement the gateway as a service of the application (billing.Provider) and pass it here, or pass billing.ManualProvider{} to confirm payments by hand")
 	}
 	seen := map[string]bool{}
@@ -194,6 +209,20 @@ func (c Config) Validate() error {
 			return fmt.Errorf("billing: two providers are named %q", name)
 		}
 		seen[name] = true
+	}
+	chargers := map[string]bool{}
+	for i, p := range c.ChargeProviders {
+		if p == nil {
+			return fmt.Errorf("billing: Config.ChargeProviders[%d] is nil", i)
+		}
+		name := p.Name()
+		if !providerName.MatchString(name) {
+			return fmt.Errorf("billing: Config.ChargeProviders[%d] is named %q: a provider's name is a segment of its notification address, lowercase letters, digits, - and _", i, name)
+		}
+		if chargers[name] {
+			return fmt.Errorf("billing: two charge providers are named %q", name)
+		}
+		chargers[name] = true
 	}
 	if c.DefaultProvider != "" && !seen[c.DefaultProvider] {
 		return fmt.Errorf("billing: Config.DefaultProvider is %q and no provider has that name", c.DefaultProvider)

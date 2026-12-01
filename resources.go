@@ -221,3 +221,42 @@ func timeText(t *time.Time) any {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// ChargeResource is one one-off charge as it may leave.
+type ChargeResource struct {
+	ID, TenantID, Reference, Description string
+	// Amount is what the charge asked for, in centavos.
+	Amount int64
+	Status ChargeStatus
+	// Provider and ProviderRef name the gateway and its identifier of the
+	// order, once it is paid; CheckoutURL is where the customer pays.
+	Provider, ProviderRef, CheckoutURL string
+	// Method is how it was paid, in the gateway's words.
+	Method               string
+	Meta                 map[string]string
+	PaidAt, RefundedAt   *time.Time
+	CreatedAt, UpdatedAt time.Time
+}
+
+// NewChargeResource copies a charge.
+func NewChargeResource(c Charge) ChargeResource {
+	return ChargeResource{
+		ID: c.ID, TenantID: c.TenantID, Reference: c.Reference, Description: c.Description,
+		Amount: c.Amount, Status: c.Status, Provider: c.Provider, ProviderRef: c.ProviderRef,
+		CheckoutURL: c.CheckoutURL, Method: c.Method, Meta: copyMeta(c.Meta),
+		PaidAt: c.PaidAt, RefundedAt: c.RefundedAt, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+}
+
+// ToArray is the charge's fields, by name.
+func (r ChargeResource) ToArray() map[string]any {
+	return map[string]any{
+		"id": r.ID, "reference": r.Reference, "description": r.Description, "amount": r.Amount,
+		"status": string(r.Status), "provider": r.Provider, "provider_ref": r.ProviderRef,
+		"checkout_url": r.CheckoutURL, "method": r.Method, "meta": r.Meta,
+		"paid_at": timeText(r.PaidAt), "refunded_at": timeText(r.RefundedAt),
+	}
+}
+
+// With is nothing beside the charge.
+func (ChargeResource) With() map[string]any { return nil }

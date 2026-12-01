@@ -34,14 +34,16 @@ func (m *Module) CSRFExemptPaths() []string { return []string{m.cfg.Notification
 // there, 409 for a payment whose amount is not the invoice's, and an error --
 // a 500, sent again later -- for anything else.
 func (m *Module) notify(ctx *fhttp.Context) error {
-	inv, err := m.svc.HandleNotification(ctx.Ctx(), ctx.Param("provider"), ctx.Request)
+	out, err := m.svc.Notify(ctx.Ctx(), ctx.Param("provider"), ctx.Request)
 	switch {
-	case err == nil && inv == nil:
+	case err == nil && out.Charge != nil:
+		return ctx.JSON(stdhttp.StatusOK, fieldsResource{"id": out.Charge.ID, "status": string(out.Charge.Status)})
+	case err == nil && out.Invoice == nil:
 		// A notification about a subscription, or a charge already paid for:
 		// handled, and no invoice to answer.
 		return ctx.JSON(stdhttp.StatusOK, fieldsResource{"status": "ok"})
 	case err == nil:
-		return ctx.JSON(stdhttp.StatusOK, fieldsResource{"id": inv.ID, "status": string(inv.Status)})
+		return ctx.JSON(stdhttp.StatusOK, fieldsResource{"id": out.Invoice.ID, "status": string(out.Invoice.Status)})
 	case errors.Is(err, ErrBadNotification):
 		return ctx.JSON(stdhttp.StatusBadRequest, fieldsResource{"error": "bad_notification"})
 	case missing(err):

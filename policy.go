@@ -3,7 +3,9 @@ package billing
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	"github.com/arandu-io/framework/data"
 	"github.com/arandu-io/framework/security"
 )
 
@@ -44,6 +46,15 @@ const (
 	// holds. It is answered for this package's own system subject alone, after
 	// the notification's provider was asked again.
 	RenewalsRecord security.Action = "billing.renewals.record"
+	// ChargesCreate is the application charging an account an amount it
+	// computed. It is answered for the operator OperatorFor derives from a Grant
+	// the application's own policy issued, and for nobody else: an account's
+	// member or manager never names the amount of a charge.
+	ChargesCreate security.Action = "billing.charges.create"
+	// ChargesView is the application reading one of its account's charges, and
+	// asking the gateway again where it stands. It is answered for the operator
+	// alone.
+	ChargesView security.Action = "billing.charges.view"
 	// AdminAction is being this package's admin, held as an action: what an
 	// application whose permissions arandu-permission administers puts in a
 	// group. It opens what AdminRole opens, and nothing more.
@@ -62,6 +73,35 @@ const AdminRole = "billing.admin"
 // may pay for it and cancel it: the account's owner, its finance. Any member
 // of the account reads its plans, subscriptions and invoices without it.
 const AccountRole = "billing.account"
+
+// OperatorRole is the role of the subject OperatorFor derives: the application
+// itself, acting inside one account after its own policy decided.
+const OperatorRole = "billing.operator"
+
+// operatorPrefix starts the ID of every operator OperatorFor makes, so a
+// subject somebody built by hand with the role and another ID is not one.
+const operatorPrefix = "operator:"
+
+// OperatorFor is the operator of one account, acting for an application whose
+// own policy has already decided: the one that charges an amount the
+// application computed (CreateCharge) and reads the charge back.
+//
+// The amount of a one-off charge is the application's to fix, so no account's
+// member or manager is let to ask for one. The application asks its own policy
+// who may buy, and the Grant that policy issued is the proof; this turns it
+// into the subject this package's policy answers, inside the Grant's tenant
+// and no other, named after whoever the Grant was issued to. An invalid Grant
+// -- the zero value, or one a policy refused -- is refused here.
+func OperatorFor(g security.Grant) (security.Subject, error) {
+	if err := g.Check(g.Action()); err != nil {
+		return security.Subject{}, fmt.Errorf("billing: an operator is derived from a Grant somebody's policy issued: %w", err)
+	}
+	tenant := data.Tenant(g)
+	if tenant == "" {
+		return security.Subject{}, fmt.Errorf("billing: the Grant names no tenant, so there is no operator to derive")
+	}
+	return security.Subject{ID: operatorPrefix + g.Subject().ID, Tenant: tenant, Roles: []string{OperatorRole}}, nil
+}
 
 // IsAdmin says whether the subject runs the platform's billing: it holds
 // AdminRole, or AdminAction among the actions arandu-permission resolved for
@@ -125,11 +165,11 @@ var (
 	} = BillingPolicy{}
 )
 
-// Writes says which actions change something: every one but the three that
+// Writes says which actions change something: every one but the four that
 // read. A Grant issued to read cannot save.
 func (BillingPolicy) Writes(a security.Action) bool {
 	switch a {
-	case PlansView, SubscriptionsView, InvoicesView:
+	case PlansView, SubscriptionsView, InvoicesView, ChargesView:
 		return false
 	}
 	return true
@@ -154,6 +194,19 @@ func (BillingPolicy) Can(ctx context.Context, s security.Subject, a security.Act
 			return nil
 		}
 		return fmt.Errorf("no rule allows %s to the system subject", a)
+	}
+
+	// The operator the application derived from a Grant of its own policy: the
+	// charges of the one account the Grant names.
+	if s.HasRole(OperatorRole) && strings.HasPrefix(s.ID, operatorPrefix) {
+		if record.TenantID != "" && record.TenantID != s.Tenant {
+			return fmt.Errorf("the operator of %s acts on no other account", s.Tenant)
+		}
+		switch a {
+		case ChargesCreate, ChargesView:
+			return nil
+		}
+		return fmt.Errorf("no rule allows %s to an operator", a)
 	}
 
 	// The platform's admin acts on every account, for the admin's actions

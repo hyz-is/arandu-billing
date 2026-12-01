@@ -32,6 +32,10 @@ type BillingService struct {
 	// uses when none is named.
 	providers map[string]Provider
 	fallback  string
+	// chargers are the gateways of one-off charges, by name; chargeFallback is
+	// the one CreateCharge uses when the request names none.
+	chargers       map[string]ChargeProvider
+	chargeFallback string
 	// listener is Config.Listener.
 	listener Listener
 	// customer is Config.Customer.
@@ -52,6 +56,7 @@ func NewBillingService(db *data.DB) *BillingService {
 		db:        db,
 		now:       func() time.Time { return time.Now().UTC() },
 		providers: map[string]Provider{},
+		chargers:  map[string]ChargeProvider{},
 	}
 }
 
@@ -65,6 +70,22 @@ func (s *BillingService) useProviders(providers []Provider, fallback string) {
 		}
 	}
 	s.fallback = fallback
+}
+
+// useChargeProviders sets the gateways one-off charges are collected through;
+// the first is the one used when a request names none.
+func (s *BillingService) useChargeProviders(providers []ChargeProvider) {
+	s.chargers = map[string]ChargeProvider{}
+	s.chargeFallback = ""
+	for _, p := range providers {
+		if p == nil {
+			continue
+		}
+		if s.chargeFallback == "" {
+			s.chargeFallback = p.Name()
+		}
+		s.chargers[p.Name()] = p
+	}
 }
 
 // labelsFor are the sentences of one request.

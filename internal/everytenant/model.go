@@ -88,5 +88,27 @@ var invoiceTable = model.NewTable(model.TableSpec{
 	Global:    true,
 })
 
+// Charge is a row of billing_charges, read across tenants: what the lookup of
+// the charge a notification names needs, which is the account it belongs to.
+type Charge struct {
+	model.Model
+
+	ID          string    `db:"id"`
+	TenantID    string    `db:"tenant_id"`
+	Reference   string    `db:"reference"`
+	Status      string    `db:"status"`
+	Provider    string    `db:"provider"`
+	ProviderRef string    `db:"provider_ref"`
+	CreatedAt   time.Time `db:"created_at"`
+	UpdatedAt   time.Time `db:"updated_at"`
+}
+
+var chargeTable = model.NewTable(model.TableSpec{
+	Name:      "billing_charges",
+	New:       func() model.Entity { return new(Charge) },
+	ManualKey: true,
+	Global:    true,
+})
+
 // arandu:begin custom
 // arandu:end custom

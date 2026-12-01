@@ -17,6 +17,10 @@ invoice once. Balances are not kept here: a plan that sells credits deposits
 them in [arandu-wallet](https://github.com/hyz-is/arandu-wallet) through the
 optional `walletcredit` listener.
 
+Besides plans, it collects **one-off charges**: an amount the application
+computed, owed by an account for something of the application's own, with no
+plan behind it. See [One-off charges](#one-off-charges).
+
 ## Install
 
 ```bash
@@ -236,8 +240,10 @@ in-memory gateway: `Pay`, `Fail` and `Refund` say what happened, and
 
 | field | required | meaning |
 | --- | --- | --- |
-| `Providers` | yes | the gateways, the application's own; the first is the default |
+| `Providers` | yes, unless `Headless` or `ChargeProviders` is set | the gateways, the application's own; the first is the default |
 | `DefaultProvider` | no | the `Name` of the provider a checkout uses |
+| `ChargeProviders` | no | the gateways of one-off charges (`ChargeProvider`); the first is the default. A gateway that also sells plans is listed here and in `Providers`, as one value |
+| `Headless` | no | the module for its tables, its charges and the notification address alone: no screens, no views to publish, no sweep, and `Providers` may be empty |
 | `Prefix` | no | where the account's routes are mounted. Defaults to `/billing` |
 | `AdminPrefix` | no | where the admin's routes are mounted. Defaults to `Prefix + /admin` |
 | `Paths` | no | the segments of every route; `PortuguesePaths` is the Brazilian set |
@@ -292,6 +298,7 @@ for JSON gets JSON from every route.
 | a member of an account | signed in to that account | read the plans, the account's subscriptions and invoices |
 | the account's manager | `billing.AccountRole`, or the action `billing.account` through arandu-permission | pay for a plan, start a trial, renew, cancel at the period's end |
 | this package, as its system subject | no one can hold it | confirm a payment the gateway reported, sweep the periods that ended and record what a gateway did on its side (`billing.RenewalsRecord`) |
+| the application's operator | `billing.OperatorFor(g)`, from a Grant the application's own policy issued for the account | charge the account an amount the application computed (`billing.ChargesCreate`) and read the charge back (`billing.ChargesView`). Nobody else: a member or a manager never names the amount of a charge |
 | the platform's admin | `billing.AdminRole`, or the action `billing.admin` | keep the plans and coupons, read every account's subscriptions and invoices, confirm a payment by hand, void an invoice, cancel a subscription at once |
 
 A subject inside somebody else's account through arandu-impersonate is never
@@ -355,6 +362,9 @@ its `Meta`, the invoice when there is one, and the Grant scoped to the
 account. A listener's error rolls the act back, and a gateway's notification
 is then answered with an error and sent again.
 
+A one-off charge raises `charge.paid` and `charge.refunded`, each with
+`Event.Charge` set and no subscription, plan or invoice; see below.
+
 A plan that sells credits writes `wallet_slug` and `wallet_amount` in its
 `Meta`, and the application wraps its listener:
 
@@ -364,6 +374,108 @@ A plan that sells credits writes `wallet_slug` and `wallet_amount` in its
 
 The deposit runs as the wallet's operator of the invoice's own account, under
 the idempotency key `billing:invoice:<id>`.
+
+## One-off charges
+
+A plan has a price in the catalogue. A one-off charge has the amount the
+application computed -- a list of companies priced by its size, a report, the
+top-up of a balance -- and a reference in the application's own words. The
+package opens the gateway's checkout, believes the gateway's notification only
+after asking it again, confirms the payment once and tells the application,
+which decides what it is worth. **It keeps no balance**: credits live in
+[arandu-wallet](https://github.com/hyz-is/arandu-wallet), deposited from the
+Listener.
+
+Implement `ChargeProvider` as a service of the application's own, over the
+gateway's client, and list it in `Config.ChargeProviders`:
+
+```go
+type ChargeProvider interface {
+	Name() string
+	CreateChargeCheckout(ctx context.Context, req ChargeCheckoutRequest) (Checkout, error)
+	ParseNotification(r *http.Request) (Notification, error)
+	QueryCharge(ctx context.Context, q ChargeCheck) (ChargeReport, error)
+}
+```
+
+- `CreateChargeCheckout` gets the amount, the description, the customer, the
+  return addresses and an `IdempotencyKey`: asking twice with the key must answer
+  the same order at the gateway. The checkout must carry no discount of the
+  gateway's own.
+- `ParseNotification` authenticates the request first -- the signature over the
+  raw body -- and answers `Notification.ChargeID` (the order number the checkout
+  was given, which is `ChargeCheckoutRequest.ChargeID`) or `Reference` (the
+  gateway's own identifier). A request that does not verify wraps
+  `ErrBadNotification`; one that verifies and is about nothing the application
+  acts on sets `Notification.Ignore`, and is answered 200 with no effect.
+- `QueryCharge` answers `ChargeReport`: `StatePending`, `StatePaid` with the
+  `Amount` the gateway **received**, `StateFailed`, or `StateRefunded` for a
+  charge paid and given back **in full**. A partial refund is reported as
+  `StatePaid`: it is not modelled.
+
+The application charges from its own code, after its own policy decided. It
+derives the operator of the account from the Grant that policy issued:
+
+```go
+operator, err := billing.OperatorFor(g)
+result, err := billingModule.Service().CreateCharge(ctx, operator, billing.ChargeRequest{
+	Amount:      shortfall,                       // centavos, computed by the application
+	Reference:   "list:" + list.ID,               // what the Listener finds its own record by
+	Description: "Lista de 120 empresas",         // what the customer reads
+	Key:         "list:" + list.ID + ":" + cents, // the same Key is the same charge
+	Customer:    billing.Customer{Name: name, Email: email},
+	ReturnURL:   origin + "/painel/listas/" + list.ID,
+	Meta:        billing.Meta{"list": list.ID},
+})
+// result.URL is where to send the customer; result.Charge.ID is the order number.
+```
+
+`CreateCharge` is idempotent on `Key`: the same key in the same account answers
+the charge it created (and asks the gateway again when the first call failed,
+with the same key); a key already used for another amount, reference or gateway
+is refused with a validation error on `key` and nothing is written. The amount
+is between 1 centavo and `MaxChargeAmount`.
+
+A gateway posts to `NotificationPrefix/{provider}`, as for invoices. For a
+`ChargeProvider` whose notification names a charge, `Notify` looks the charge up
+across accounts, asks the gateway again through `QueryCharge` and acts on its
+answer, as this package's system subject, inside the charge's own account:
+
+| the gateway says | the charge | the Listener is told |
+| --- | --- | --- |
+| paid, `Amount` equal to the charge's | `open` or `failed` becomes `paid`, once | `charge.paid` |
+| paid, any other `Amount` | unchanged; the answer is 409 and the gateway's word is kept | nothing |
+| refunded | confirmed first if it was not, then `refunded`, once and final | `charge.paid` if new, then `charge.refunded` |
+| failed | an `open` charge becomes `failed`; a payment that still arrives confirms it | nothing |
+| pending, or anything else | the gateway's word is recorded | nothing |
+
+The Listener runs inside the transaction of the confirmation: what it writes
+commits or rolls back with it, and an error answers the gateway 500 so it sends
+again. Deposit the credits there, under `"billing:charge:" + e.Charge.ID`, and
+undo them on `charge.refunded` through the wallet's `Reverse` (an entry in the
+ledger, never a deleted row).
+
+`RefreshCharge(ctx, operator, id)` asks the gateway again from the customer's
+return, so a payment counts before the notification arrives; `Charge(ctx,
+operator, id)` reads one. Every act is recorded in the activity log
+(`charge.created`, `charge.paid`, `charge.failed`, `charge.refunded`).
+
+An application that sells no plan installs the module `Headless` and lists only
+a `ChargeProvider`:
+
+```go
+billing.New(billing.Config{
+	Headless:           true,
+	ChargeProviders:    []billing.ChargeProvider{perata},
+	NotificationPrefix: "/webhooks", // POST /webhooks/perata
+	Listener:           onBilling,
+	Activity:           activity.Logger(),
+}, db, sessions)
+```
+
+and registers only `module.NotificationRoutes(r)`. `billingtest.Gateway` plays a
+`ChargeProvider` for a suite: `PayOneOff`, `RefundOneOff`, `FailOneOff`,
+`FailNextChargeCheckout`, `OneOffNotification`, `IgnoredNotification`.
 
 ## From the application's own code
 
@@ -378,7 +490,7 @@ starts a checkout for something inside the account, named by the application.
 
 Each entity embeds `model.Model`, and its table is declared once in
 `model.go`: `planTable`, `couponTable`, `subscriptionTable`,
-`invoiceTable`, `paymentTable` and `couponUsageTable`. `aru model:build`
+`invoiceTable`, `paymentTable`, `couponUsageTable` and `chargeTable`. `aru model:build`
 generates `Plans(db)` and its `PlanQuery` into `PlanQuery.go`, and the same for
 the others; the files are committed, never edited by hand, and `aru
 model:build --check` fails when one is stale. `BillingService` owns the
@@ -393,8 +505,9 @@ the policy allowed the admin.
 `20261023_0003_create_billing_subscriptions`,
 `20261023_0004_create_billing_invoices`, `20261023_0005_create_billing_payments`,
 `20261023_0006_create_billing_coupon_usages`,
-`20261122_0007_add_billing_cycles`, `20261124_0008_add_billing_units` and
-`20261124_0009_add_gateway_subscriptions`, applied by `aru migrate`, never at
+`20261122_0007_add_billing_cycles`, `20261124_0008_add_billing_units`,
+`20261124_0009_add_gateway_subscriptions` and
+`20261130_0010_create_billing_charges`, applied by `aru migrate`, never at
 boot. The last one writes two partial unique indexes
 (`WHERE provider_ref <> ''` and `WHERE charge_ref <> ''`), which SQLite and
 PostgreSQL both accept.

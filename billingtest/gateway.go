@@ -8,6 +8,12 @@
 // notification is only a hint, exactly as with a real gateway; the status the
 // test set is what confirms.
 //
+// It plays a ChargeProvider as well, for one-off charges: CreateChargeCheckout
+// answers a page of its own (the same IdempotencyKey, the same one), a
+// notification posted as a form ("charge" names the charge, "reference" the
+// gateway's order) is only a hint, and QueryCharge answers what the test said
+// happened: PayOneOff, RefundOneOff, FailOneOff, or nothing (pending).
+//
 // It also plays a gateway that holds subscriptions of its own: Renew makes it
 // charge the renewal of one, PayCharge pays that charge, and the requests
 // ChargeNotification and StateNotification are what it would post about a
@@ -37,6 +43,12 @@ type Gateway struct {
 	charges   map[string]charge
 	queries   int
 	failNext  error
+
+	chargeCheckouts []billing.ChargeCheckoutRequest
+	chargeOrders    map[string]string
+	chargeStatuses  map[string]billing.ChargeReport
+	chargeQueries   int
+	failNextCharge  error
 }
 
 // charge is a renewal the gateway made by itself.
@@ -45,14 +57,20 @@ type charge struct {
 	units        int
 }
 
-var _ billing.Provider = (*Gateway)(nil)
+var (
+	_ billing.Provider       = (*Gateway)(nil)
+	_ billing.ChargeProvider = (*Gateway)(nil)
+)
 
 // New is a gateway with the name given: "fake" when it is empty.
 func New(name string) *Gateway {
 	if name == "" {
 		name = "fake"
 	}
-	return &Gateway{name: name, statuses: map[string]billing.PaymentStatus{}, charges: map[string]charge{}}
+	return &Gateway{
+		name: name, statuses: map[string]billing.PaymentStatus{}, charges: map[string]charge{},
+		chargeOrders: map[string]string{}, chargeStatuses: map[string]billing.ChargeReport{},
+	}
 }
 
 // Name is the gateway's name.
@@ -70,7 +88,8 @@ func (p *Gateway) CreateCheckout(_ context.Context, req billing.CheckoutRequest)
 	return billing.Checkout{URL: "https://gateway.example/pay/" + req.InvoiceID, Reference: "ref-" + req.InvoiceID}, nil
 }
 
-// ParseNotification reads a form posted with "order" (the invoice) and,
+// ParseNotification reads a form posted with "charge" (a one-off charge, and
+// "reference", the gateway's order), or with "order" (the invoice) and,
 // optionally, "reference" (the gateway's identifier of the charge),
 // "subscription" (the gateway's identifier of the subscription), "units" and
 // "state" (the state the subscription moved to). A form with "state" and a
@@ -81,6 +100,12 @@ func (p *Gateway) ParseNotification(r *http.Request) (billing.Notification, erro
 	}
 	order := strings.TrimSpace(r.PostForm.Get("order"))
 	reference := strings.TrimSpace(r.PostForm.Get("reference"))
+	if r.PostForm.Get("ignore") != "" {
+		return billing.Notification{Ignore: true}, nil
+	}
+	if chargeID := strings.TrimSpace(r.PostForm.Get("charge")); chargeID != "" {
+		return billing.Notification{ChargeID: chargeID, Reference: reference}, nil
+	}
 	subscription := strings.TrimSpace(r.PostForm.Get("subscription"))
 	state := billing.SubscriptionStatus(strings.TrimSpace(r.PostForm.Get("state")))
 	if order == "" && reference == "" && (state == "" || subscription == "") {
@@ -140,6 +165,94 @@ func (p *Gateway) PayCharge(reference string, amount int64) {
 	p.mu.Unlock()
 	p.set(reference, billing.PaymentStatus{State: billing.StatePaid, Amount: amount, Method: "credit_card",
 		Installments: 1, Reference: reference, SubscriptionRef: c.subscription, Raw: "paid"})
+}
+
+// CreateChargeCheckout records the request and answers a page of its own. The
+// same IdempotencyKey answers the same checkout, as a real gateway does.
+func (p *Gateway) CreateChargeCheckout(_ context.Context, req billing.ChargeCheckoutRequest) (billing.Checkout, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.failNextCharge; err != nil {
+		p.failNextCharge = nil
+		return billing.Checkout{}, err
+	}
+	for _, seen := range p.chargeCheckouts {
+		if seen.IdempotencyKey == req.IdempotencyKey {
+			return billing.Checkout{URL: "https://gateway.example/charge/" + seen.ChargeID, Reference: "chk-" + seen.ChargeID}, nil
+		}
+	}
+	p.chargeCheckouts = append(p.chargeCheckouts, req)
+	return billing.Checkout{URL: "https://gateway.example/charge/" + req.ChargeID, Reference: "chk-" + req.ChargeID}, nil
+}
+
+// QueryCharge answers what the test set for the charge, pending otherwise.
+func (p *Gateway) QueryCharge(_ context.Context, q billing.ChargeCheck) (billing.ChargeReport, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.chargeQueries++
+	if rep, ok := p.chargeStatuses[q.ChargeID]; ok {
+		return rep, nil
+	}
+	return billing.ChargeReport{State: billing.StatePending, Raw: "pending"}, nil
+}
+
+// PayOneOff says the one-off charge was paid
+// with the amount, in centavos. The gateway's own order id is "order-<charge>".
+func (p *Gateway) PayOneOff(chargeID string, amount int64) {
+	p.setCharge(chargeID, billing.ChargeReport{State: billing.StatePaid, Amount: amount, Method: "pix",
+		Reference: "order-" + chargeID, Raw: "paid"})
+}
+
+// RefundOneOff says the one-off charge was paid and all of it given back.
+func (p *Gateway) RefundOneOff(chargeID string, amount int64) {
+	p.setCharge(chargeID, billing.ChargeReport{State: billing.StateRefunded, Amount: amount, Method: "pix",
+		Reference: "order-" + chargeID, Raw: "refunded"})
+}
+
+// FailOneOff says the one-off charge's payment was refused.
+func (p *Gateway) FailOneOff(chargeID string) {
+	p.setCharge(chargeID, billing.ChargeReport{State: billing.StateFailed, Raw: "denied"})
+}
+
+// FailNextChargeCheckout makes the next CreateChargeCheckout answer err.
+func (p *Gateway) FailNextChargeCheckout(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failNextCharge = err
+}
+
+func (p *Gateway) setCharge(chargeID string, rep billing.ChargeReport) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.chargeStatuses[chargeID] = rep
+}
+
+// ChargeCheckouts are the requests CreateChargeCheckout was given, in order,
+// the repeats of a key included once.
+func (p *Gateway) ChargeCheckouts() []billing.ChargeCheckoutRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]billing.ChargeCheckoutRequest(nil), p.chargeCheckouts...)
+}
+
+// ChargeQueries is how many times QueryCharge was asked.
+func (p *Gateway) ChargeQueries() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.chargeQueries
+}
+
+// IgnoredNotification is the request the gateway would post about an event the
+// application does not act on, to the address given.
+func (p *Gateway) IgnoredNotification(address string) *http.Request {
+	return post(address, url.Values{"ignore": {"1"}})
+}
+
+// OneOffNotification is the request the gateway would post about a one-off
+// charge, to the address given: it names the charge and the gateway's order, and
+// nothing of what the order says.
+func (p *Gateway) OneOffNotification(address, chargeID string) *http.Request {
+	return post(address, url.Values{"charge": {chargeID}, "reference": {"order-" + chargeID}})
 }
 
 // Fail says the invoice's payment was refused.

@@ -10,6 +10,58 @@ a release is corrected by another release and never by moving a tag.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- One-off charges: an amount the application computed, owed by an account for
+  something of the application's own, with no plan behind it. The new entity
+  `Charge` (`billing_charges`, scoped by tenant) has a reference in the
+  application's words, the amount in centavos, a status (`ChargeOpen`,
+  `ChargePaid`, `ChargeFailed`, `ChargeRefunded`) and the checkout address. The
+  package keeps no balance: the application's Listener deposits what a paid
+  charge is worth in arandu-wallet and undoes it on a refund.
+- `ChargeProvider`, the gateway as charges use it (`CreateChargeCheckout`,
+  `ParseNotification`, `QueryCharge`), with `ChargeCheckoutRequest`,
+  `ChargeCheck` and `ChargeReport`, and `Config.ChargeProviders`. It is a
+  contract of its own, so a gateway that only collects charges implements no
+  plan, invoice or subscription method; `Provider` is unchanged.
+- `BillingService.CreateCharge`, idempotent on `ChargeRequest.Key`: the same key
+  in the same account is the same charge, a gateway call that failed is asked
+  again with the same key, and a key reused for another amount, reference or
+  gateway is refused on `key`. `Charge` reads one and `RefreshCharge` asks the
+  gateway again from the customer's return.
+- `BillingService.Notify`, which `HandleNotification` now calls: a notification
+  of a `ChargeProvider` that names a charge (`Notification.ChargeID`, or the
+  gateway's `Reference`) is looked up across accounts, the gateway is asked again
+  through `QueryCharge`, and only a payment of exactly the charge's `Amount`
+  confirms it -- once, whatever the number of notifications -- while any other
+  amount answers `ErrAmountMismatch` (409) and changes nothing. Its `Outcome`
+  holds the charge or the invoice.
+- `Notification.Ignore`, for a notification that is authentic and about nothing
+  the application acts on: answered as handled (200), no effect, so a gateway
+  that posts more event types than the application listens to is never told to
+  retry.
+- The refund: a charge the gateway reports `StateRefunded` is confirmed first
+  when it was not, then marked refunded, once and final.
+- `EventChargePaid` (`charge.paid`) and `EventChargeRefunded`
+  (`charge.refunded`), with `Event.Charge` set (`ChargeResource`), told to the
+  Listener inside the transaction of the act; the activity entries
+  `charge.created`, `charge.paid`, `charge.failed` and `charge.refunded`.
+- The actions `ChargesCreate` and `ChargesView`, answered for the operator
+  `OperatorFor(g)` derives from a Grant the application's own policy issued
+  (`OperatorRole`), inside that Grant's tenant and no other. A member, a manager
+  or the admin never names the amount of a charge.
+- `Config.Headless`: the module for its tables, its charges and the
+  notification address alone. No account or admin route is registered, `Boot`
+  needs no published view, no sweep is scheduled, and `Providers` may be empty.
+- `billingtest.Gateway` plays a `ChargeProvider`: `PayOneOff`, `RefundOneOff`,
+  `FailOneOff`, `FailNextChargeCheckout`, `ChargeCheckouts`, `ChargeQueries` and
+  `OneOffNotification` and `IgnoredNotification`.
+- The migration `20261130_0010_create_billing_charges`: the table, a unique
+  index on `(tenant_id, idempotency_key)` and the indexes the notification's
+  lookup and the account's reads go by. Run `aru migrate`.
+
 ## [0.4.0] - 2026-11-24
 
 ### Added

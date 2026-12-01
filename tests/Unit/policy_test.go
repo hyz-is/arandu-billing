@@ -10,6 +10,7 @@ import (
 	"github.com/arandu-io/framework/security"
 
 	billing "github.com/hyz-is/arandu-billing"
+	"github.com/hyz-is/arandu-billing/billingtest"
 )
 
 // The properties this package exists to keep are checked here against the
@@ -24,7 +25,11 @@ var everyAction = []security.Action{
 	billing.PlansView, billing.PlansManage, billing.CouponsManage, billing.Subscribe,
 	billing.SubscriptionsView, billing.SubscriptionsCancel, billing.SubscriptionsManage,
 	billing.InvoicesView, billing.InvoicesManage, billing.PaymentsConfirm, billing.SubscriptionsSweep, billing.RenewalsRecord,
+	billing.ChargesCreate, billing.ChargesView,
 }
+
+// chargeActions are the ones only the application's operator takes.
+var chargeActions = []security.Action{billing.ChargesCreate, billing.ChargesView}
 
 // adminActions are the ones only the platform's admin takes.
 var adminActions = []security.Action{billing.PlansManage, billing.CouponsManage, billing.SubscriptionsManage, billing.InvoicesManage}
@@ -69,9 +74,59 @@ func TestAMemberReadsTheirOwnAccountAndNothingElse(t *testing.T) {
 			t.Errorf("a member who does not manage the account was allowed %s", a)
 		}
 	}
-	for _, a := range append(adminActions, billing.PaymentsConfirm, billing.SubscriptionsSweep, billing.RenewalsRecord) {
+	for _, a := range append(append(adminActions, chargeActions...), billing.PaymentsConfirm, billing.SubscriptionsSweep, billing.RenewalsRecord) {
 		if err := can(member(), a, "acme"); err == nil {
 			t.Errorf("a member, even one holding a role named admin, was allowed %s", a)
+		}
+	}
+}
+
+// operator is what an application derives from a Grant of its own policy.
+func operator(t *testing.T, tenant string) security.Subject {
+	t.Helper()
+	op, err := billing.OperatorFor(security.SystemGrant("app.lists.pay", tenant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+func TestTheOperatorChargesItsOwnAccountAndNothingElse(t *testing.T) {
+	t.Parallel()
+	op := operator(t, "acme")
+	if !op.HasRole(billing.OperatorRole) || op.Tenant != "acme" || !strings.HasPrefix(op.ID, "operator:") {
+		t.Fatalf("the operator is %+v", op)
+	}
+	for _, a := range chargeActions {
+		if err := can(op, a, "acme"); err != nil {
+			t.Errorf("the operator was refused %s on its own account: %v", a, err)
+		}
+		if err := can(op, a, "other"); err == nil {
+			t.Errorf("the operator was allowed %s on another account", a)
+		}
+	}
+	for _, a := range everyAction {
+		if a == billing.ChargesCreate || a == billing.ChargesView {
+			continue
+		}
+		if err := can(op, a, "acme"); err == nil {
+			t.Errorf("the operator was allowed %s", a)
+		}
+	}
+	// Neither the manager of an account nor the platform's admin names an amount.
+	for _, who := range []security.Subject{manager(), platformAdmin(), {ID: "u", Tenant: "acme", Roles: []string{billing.OperatorRole}}} {
+		for _, a := range chargeActions {
+			if err := can(who, a, "acme"); err == nil {
+				t.Errorf("%+v was allowed %s", who, a)
+			}
+		}
+	}
+	for name, grant := range map[string]security.Grant{
+		"the zero Grant":         {},
+		"a Grant with no tenant": security.SystemGrant("app.lists.pay", ""),
+	} {
+		if _, err := billing.OperatorFor(grant); err == nil {
+			t.Errorf("an operator was derived from %s", name)
 		}
 	}
 }
@@ -115,7 +170,7 @@ func TestThePlatformAdminActsOnEveryAccountForTheAdminActionsAlone(t *testing.T)
 
 func TestEveryActionButTheReadsWrites(t *testing.T) {
 	t.Parallel()
-	reads := map[security.Action]bool{billing.PlansView: true, billing.SubscriptionsView: true, billing.InvoicesView: true}
+	reads := map[security.Action]bool{billing.PlansView: true, billing.SubscriptionsView: true, billing.InvoicesView: true, billing.ChargesView: true}
 	for _, a := range everyAction {
 		if got := (billing.BillingPolicy{}).Writes(a); got == reads[a] {
 			t.Errorf("Writes(%s) = %v", a, got)
@@ -159,6 +214,12 @@ func TestTheServiceRefusesBeforeReachingTheModel(t *testing.T) {
 		"SubsPage":        func() error { _, err := svc.SubscriptionsPage(ctx, guest, billing.PageQuery{}, 25); return err },
 		"SetUnits":        func() error { _, err := svc.SetUnits(ctx, member(), "s1", 3); return err },
 		"SubscriptionsOf": func() error { _, err := svc.SubscriptionsOf(ctx, security.Grant{}); return err },
+		"CreateCharge": func() error {
+			_, err := svc.CreateCharge(ctx, manager(), billing.ChargeRequest{Amount: 100, Reference: "r", Description: "d", Key: "k"})
+			return err
+		},
+		"Charge":        func() error { _, err := svc.Charge(ctx, member(), "c1"); return err },
+		"RefreshCharge": func() error { _, err := svc.RefreshCharge(ctx, member(), "c1"); return err },
 	}
 	for name, call := range calls {
 		err := call()
@@ -220,14 +281,17 @@ func TestTheConfigurationRefusesWhatCannotWork(t *testing.T) {
 	t.Parallel()
 	manual := []billing.Provider{billing.ManualProvider{}}
 	for name, cfg := range map[string]billing.Config{
-		"no provider":        {},
-		"two of one name":    {Providers: []billing.Provider{billing.ManualProvider{}, billing.ManualProvider{}}},
-		"unknown default":    {Providers: manual, DefaultProvider: "gateway"},
-		"relative prefix":    {Providers: manual, Prefix: "billing"},
-		"page too large":     {Providers: manual, PageSize: billing.MaxPageSize + 1},
-		"segment wildcard":   {Providers: manual, Paths: billing.Paths{Plans: "/{x}"}},
-		"relative public":    {Providers: manual, PublicURL: "alpr.sh"},
-		"colliding segments": {Providers: manual, Paths: billing.Paths{Plans: "/x", Subscriptions: "/x", Checkout: "/y", Renewal: "/y"}},
+		"no provider":                       {},
+		"a nil charge provider":             {ChargeProviders: []billing.ChargeProvider{nil}},
+		"two charge providers of one name":  {ChargeProviders: []billing.ChargeProvider{billingtest.New("a"), billingtest.New("a")}},
+		"a charge provider with a bad name": {ChargeProviders: []billing.ChargeProvider{billingtest.New("Bad Name")}},
+		"two of one name":                   {Providers: []billing.Provider{billing.ManualProvider{}, billing.ManualProvider{}}},
+		"unknown default":                   {Providers: manual, DefaultProvider: "gateway"},
+		"relative prefix":                   {Providers: manual, Prefix: "billing"},
+		"page too large":                    {Providers: manual, PageSize: billing.MaxPageSize + 1},
+		"segment wildcard":                  {Providers: manual, Paths: billing.Paths{Plans: "/{x}"}},
+		"relative public":                   {Providers: manual, PublicURL: "alpr.sh"},
+		"colliding segments":                {Providers: manual, Paths: billing.Paths{Plans: "/x", Subscriptions: "/x", Checkout: "/y", Renewal: "/y"}},
 	} {
 		if err := cfg.Validate(); err == nil {
 			t.Errorf("%s: the configuration was accepted", name)
@@ -235,6 +299,15 @@ func TestTheConfigurationRefusesWhatCannotWork(t *testing.T) {
 	}
 	if err := (billing.Config{Providers: manual, Paths: billing.PortuguesePaths}).Validate(); err != nil {
 		t.Fatalf("the Portuguese paths were refused: %v", err)
+	}
+	for name, cfg := range map[string]billing.Config{
+		"a charge provider alone": {ChargeProviders: []billing.ChargeProvider{billingtest.New("fake")}},
+		"headless with none":      {Headless: true},
+		"one gateway of both":     {Providers: []billing.Provider{billingtest.New("fake")}, ChargeProviders: []billing.ChargeProvider{billingtest.New("fake")}},
+	} {
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("%s: the configuration was refused: %v", name, err)
+		}
 	}
 	if !strings.HasPrefix(billing.DefaultNotificationPrefix, "/api/") {
 		t.Error("the notification address left the API side")

@@ -373,6 +373,71 @@ var couponUsageTable = model.NewTable(model.TableSpec{
 	ManualKey: true,
 })
 
+// Charge is a one-off charge: an amount the application computed, owed by an
+// account for something of the application's own -- an order, a report, a
+// purchase of credits -- and collected through a gateway. There is no plan
+// behind it and it renews nothing.
+//
+// It keeps no balance. What a paid charge is worth to the account -- credits in
+// arandu-wallet, a file made available -- is the application's, done from its
+// Listener when the charge is paid and undone when it is refunded.
+//
+// The ID is the order number a ChargeProvider is given, so a notification names
+// the charge it is about without naming the tenant: the tenant is read from
+// the row.
+type Charge struct {
+	model.Model
+
+	// ID is the identifier, and the order number the provider is given.
+	ID string `db:"id"`
+	// TenantID is the account that owes it.
+	TenantID string `db:"tenant_id"`
+	// Reference is what the application charged for, in its own words
+	// ("list:9f2c"), and what a Listener finds its own record by.
+	Reference string `db:"reference"`
+	// Description is the line the customer reads on the gateway's page.
+	Description string `db:"description"`
+	// Amount is what is charged, in centavos of BRL, fixed by the application
+	// when the charge is created. A payment of any other amount confirms
+	// nothing.
+	Amount int64 `db:"amount"`
+	// Status is where the charge stands.
+	Status ChargeStatus `db:"status"`
+	// IdempotencyKey names the request that created the charge: the same key,
+	// in the same account, is the same charge.
+	IdempotencyKey string `db:"idempotency_key"`
+	// Provider is the name of the ChargeProvider that collects it.
+	Provider string `db:"provider"`
+	// ProviderRef is the provider's own identifier of the checkout, then of the
+	// order once it is paid.
+	ProviderRef string `db:"provider_ref"`
+	// ProviderStatus is the last state the provider reported, as it said it.
+	ProviderStatus string `db:"provider_status"`
+	// CheckoutURL is where the customer pays, empty until the provider answered.
+	CheckoutURL string `db:"checkout_url"`
+	// Method is how it was paid, in the provider's words: "credit_card", "pix".
+	Method string `db:"method"`
+	// Meta is what the application attached to the charge.
+	Meta Meta `db:"meta"`
+	// PaidAt is when the payment was confirmed, nil until then.
+	PaidAt *time.Time `db:"paid_at"`
+	// RefundedAt is when the refund was recorded, nil until then.
+	RefundedAt *time.Time `db:"refunded_at"`
+	// CreatedBy is who asked for it: the subject the application's Grant named.
+	CreatedBy string `db:"created_by"`
+	// CreatedAt is when the row was written, in UTC.
+	CreatedAt time.Time `db:"created_at"`
+	// UpdatedAt is when the row last changed, in UTC.
+	UpdatedAt time.Time `db:"updated_at"`
+}
+
+// chargeTable is the table Charge is a row of, scoped by tenant_id.
+var chargeTable = model.NewTable(model.TableSpec{
+	Name:      chargesTable,
+	New:       func() model.Entity { return new(Charge) },
+	ManualKey: true,
+})
+
 // arandu:begin custom
 
 // The table names, declared once: the migrations and the queries read them
@@ -384,18 +449,22 @@ const (
 	invoicesTable      = "billing_invoices"
 	paymentsTable      = "billing_payments"
 	couponUsagesTable  = "billing_coupon_usages"
+	chargesTable       = "billing_charges"
 )
 
 // Column widths, declared once for the migrations and the validation, so a
 // value the form accepts is a value the column holds.
 const (
-	maxIdentifierLen = 64
-	maxSlugLen       = 80
-	maxNameLen       = 160
-	maxCodeLen       = 40
-	maxShortLen      = 40
-	maxURLLen        = 2048
-	maxTextLen       = 4000
+	maxIdentifierLen  = 64
+	maxSlugLen        = 80
+	maxNameLen        = 160
+	maxCodeLen        = 40
+	maxShortLen       = 40
+	maxURLLen         = 2048
+	maxReferenceLen   = 160
+	maxKeyLen         = 120
+	maxDescriptionLen = 255
+	maxTextLen        = 4000
 )
 
 // MaxInstallments is the most installments any plan may offer.
@@ -479,6 +548,28 @@ const (
 
 // InvoiceStatuses are every status, in the order a screen lists them.
 var InvoiceStatuses = []InvoiceStatus{InvoiceOpen, InvoicePaid, InvoiceFailed, InvoiceCanceled}
+
+// ChargeStatus is where a one-off charge stands.
+type ChargeStatus string
+
+const (
+	// ChargeOpen waits for its payment.
+	ChargeOpen ChargeStatus = "open"
+	// ChargePaid was confirmed, once, for exactly its Amount.
+	ChargePaid ChargeStatus = "paid"
+	// ChargeFailed was refused or abandoned at the provider. A payment that
+	// still arrives for it confirms it.
+	ChargeFailed ChargeStatus = "failed"
+	// ChargeRefunded was paid and the provider gave all of it back. It is final.
+	ChargeRefunded ChargeStatus = "refunded"
+)
+
+// ChargeStatuses are every status, in the order a screen lists them.
+var ChargeStatuses = []ChargeStatus{ChargeOpen, ChargePaid, ChargeFailed, ChargeRefunded}
+
+// MaxChargeAmount is the largest charge, in centavos: a sanity ceiling against
+// an amount computed wrongly, not a business limit.
+const MaxChargeAmount int64 = 100_000_000_00
 
 // ErrNotFound is the answer for a record that is not there, or that belongs
 // to another tenant: the two are one answer, so a probe learns nothing. It

@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/arandu-io/framework/security"
@@ -30,6 +31,12 @@ const (
 	// EventInvoicePaid is an invoice confirmed, once. It comes before the
 	// subscription's own event of the same payment.
 	EventInvoicePaid EventName = "invoice.paid"
+	// EventChargePaid is a one-off charge confirmed, once, for exactly its
+	// amount. The Event carries the Charge and no subscription, plan or invoice.
+	EventChargePaid EventName = "charge.paid"
+	// EventChargeRefunded is a paid one-off charge the gateway gave back in
+	// full, once. It comes after EventChargePaid of the same charge.
+	EventChargeRefunded EventName = "charge.refunded"
 )
 
 // Event is what the Listener is told.
@@ -44,8 +51,13 @@ type Event struct {
 	Subscription SubscriptionResource
 	// Plan is the subscription's plan, with the consumer's Meta.
 	Plan PlanResource
-	// Invoice is the invoice that caused it, nil for the clock's events.
+	// Invoice is the invoice that caused it, nil for the clock's events and for
+	// a charge's.
 	Invoice *InvoiceResource
+	// Charge is the one-off charge the event is about, nil for every event
+	// that is not EventChargePaid or EventChargeRefunded. Subscription and Plan
+	// are empty then.
+	Charge *ChargeResource
 	// Grant is the Grant the act ran under, scoped to Tenant: what the
 	// Listener hands arandu-wallet (wallet.OperatorFor) or its own services
 	// to act inside the same account.
@@ -74,6 +86,10 @@ const (
 	activitySubscriptionMoved   = "subscription.moved"
 	activitySubscriptionStarted = "subscription.started"
 	activityUnitsChanged        = "subscription.units_changed"
+	activityChargeCreated       = "charge.created"
+	activityChargePaid          = "charge.paid"
+	activityChargeFailed        = "charge.failed"
+	activityChargeRefunded      = "charge.refunded"
 )
 
 // record writes one entry of the act just done, under the Grant it was
@@ -89,8 +105,8 @@ func (s *BillingService) record(ctx context.Context, g security.Grant, actor sec
 	}
 	entry := s.activity.In(ctx, g, ActivityLogName).Event(event).
 		OnRef(activitylog.Ref{Type: kind, ID: id})
-	if actor.ID != "" && actor.ID != systemSubjectID {
-		entry = entry.ByRef(activitylog.Ref{Type: "user", ID: actor.ID})
+	if causer := causerOf(actor); causer != "" {
+		entry = entry.ByRef(activitylog.Ref{Type: "user", ID: causer})
 	}
 	if len(properties) > 0 {
 		entry = entry.WithProperties(properties)
@@ -105,4 +121,17 @@ func (s *BillingService) emit(ctx context.Context, e Event) error {
 		return nil
 	}
 	return s.listener(ctx, e)
+}
+
+// causerOf is who an entry names as the one who did it: the subject, and for
+// the operator an application derived from a Grant (OperatorFor), the person
+// that Grant was issued to. The package's own system subject is nobody.
+func causerOf(actor security.Subject) string {
+	if actor.ID == "" || actor.ID == systemSubjectID {
+		return ""
+	}
+	if actor.HasRole(OperatorRole) {
+		return strings.TrimPrefix(actor.ID, operatorPrefix)
+	}
+	return actor.ID
 }

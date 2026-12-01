@@ -53,7 +53,12 @@
         "value": "Value",
         "subscription": "Subscription",
         "invoice": "Invoice",
-        "sort": "Order"
+        "sort": "Order",
+        "amount": "Amount",
+        "key": "Key",
+        "return_url": "Return address",
+        "cancel_url": "Cancel address",
+        "expires_in": "Expiry"
     },
     "screen": {
         "plans_title": "Plans",
@@ -192,7 +197,11 @@
         "subscription_cancel_withdrawn": "Cancellation withdrawn",
         "subscription_moved": "Subscription status changed",
         "subscription_started": "Trial started",
-        "subscription_units_changed": "Units changed"
+        "subscription_units_changed": "Units changed",
+        "charge_created": "Charge created",
+        "charge_paid": "Charge paid",
+        "charge_failed": "Charge payment refused",
+        "charge_refunded": "Charge refunded"
     },
     "validation": {
         "summary": ":field :message",
@@ -236,6 +245,8 @@
         "invoice_paid": "is already paid",
         "sort": "is not a column this list can be ordered by",
         "amount": "must be an amount like 199,90",
-        "date": "must be a date"
+        "date": "must be a date",
+        "url": "must be an absolute http or https address",
+        "key_reused": "was already used for another charge"
     }
 }

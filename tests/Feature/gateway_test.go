@@ -434,7 +434,7 @@ func TestTheUnitAndGatewayMigrationsGoDownAndUpAgain(t *testing.T) {
 	w := install(t)
 	ctx := context.Background()
 	all := w.module.Migrations()
-	units, gateway := all[len(all)-2], all[len(all)-1]
+	units, gateway := all[len(all)-3], all[len(all)-2]
 	if units.GetName() != "20261124_0008_add_billing_units" || gateway.GetName() != "20261124_0009_add_gateway_subscriptions" {
 		t.Fatalf("the last migrations are %s and %s", units.GetName(), gateway.GetName())
 	}

@@ -17,7 +17,8 @@
 //	paths.go          -> the addresses, and the route table
 //	model.go          -> the entities, and their own rules
 //	pricing.go        -> what a period costs, and what the clock does to it
-//	provider.go       -> the gateway contract, and the gateway-free provider
+//	provider.go       -> the gateway contracts, and the gateway-free provider
+//	charge_service.go -> one-off charges: an amount the application computed
 //	policy.go         -> who may do what
 //	*_service.go      -> the use cases, and Model access after authorization
 //	listing.go        -> the server-side pages the data tables read
@@ -76,6 +77,7 @@ func New(cfg Config, db *data.DB, sessions *security.SessionStore) (*Module, err
 	cfg = cfg.withDefaults()
 	svc := NewBillingService(db)
 	svc.useProviders(cfg.Providers, cfg.DefaultProvider)
+	svc.useChargeProviders(cfg.ChargeProviders)
 	svc.listener = cfg.Listener
 	svc.customer = cfg.Customer
 	svc.activity = cfg.Activity
@@ -120,6 +122,9 @@ func (m *Module) AccountRoutes(r *fhttp.Router) { m.register(r, false) }
 func (m *Module) AdminRoutes(r *fhttp.Router) { m.register(r, true) }
 
 func (m *Module) register(r *fhttp.Router, admin bool) {
+	if m.cfg.Headless {
+		return
+	}
 	guards := []fhttp.Middleware{middleware.RequireAuth(m.sessions)}
 	for _, mw := range m.cfg.Middleware {
 		guards = append(guards, mw)
@@ -210,8 +215,12 @@ func (m *Module) localized(handler func(*fhttp.Context) error) func(*fhttp.Conte
 const PublishCommand = "aru vendor:publish --apply"
 
 // Boot refuses to serve when a view this package renders is not in the binary,
-// or when the archive would publish a file outside the module's directory.
+// or when the archive would publish a file outside the module's directory. A
+// Headless module draws no screen, so it has no view to find.
 func (m *Module) Boot(context.Context) error {
+	if m.cfg.Headless {
+		return nil
+	}
 	prefix := viewRoot + "/" + moduleDir + "/" + m.Name() + "/"
 	var stray []string
 	for _, path := range PublishedPaths() {
@@ -247,6 +256,9 @@ func (m *Module) Boot(context.Context) error {
 // Schedule declares the sweep that moves the subscriptions whose period
 // ended: every fifteen minutes, on one replica.
 func (m *Module) Schedule() []foundation.Task {
+	if m.cfg.Headless {
+		return nil
+	}
 	return []foundation.Task{{
 		ID:        "billing.sweep",
 		Spec:      "*/15 * * * *",
@@ -843,6 +855,7 @@ func (m *Module) Migrations() []foundation.Migration {
 	return []foundation.Migration{
 		createPlans{}, createCoupons{}, createSubscriptions{},
 		createInvoices{}, createPayments{}, createCouponUsages{}, addBillingCycles{}, addBillingUnits{}, addGatewaySubscriptions{},
+		createCharges{},
 	}
 }
 
@@ -856,6 +869,7 @@ var (
 	_ migrations.ReversibleMigration = addBillingCycles{}
 	_ migrations.ReversibleMigration = addBillingUnits{}
 	_ migrations.ReversibleMigration = addGatewaySubscriptions{}
+	_ migrations.ReversibleMigration = createCharges{}
 )
 
 // createPlans is the catalogue's table.
@@ -1204,4 +1218,51 @@ func (addGatewaySubscriptions) Down(ctx context.Context, conn migrations.Connect
 		return err
 	}
 	return conn.Schema().DropColumns(ctx, subscriptionsTable, []string{"provider", "provider_ref"})
+}
+
+// The unique indexes of createCharges.
+const (
+	chargeKeyIndex = "billing_charges_key_uq"
+)
+
+// createCharges is the one-off charges' table: what an application charged an
+// account for an amount it computed.
+type createCharges struct{ migrations.BaseMigration }
+
+// GetName is the migration's identity, and it carries the order.
+func (createCharges) GetName() string { return "20261130_0010_create_billing_charges" }
+
+// Up creates the table and the indexes the idempotent creation, the
+// notification's lookup and the account's reads go by: one charge per Key in an
+// account, and the gateway's identifier of an order read across accounts.
+func (createCharges) Up(ctx context.Context, conn migrations.Connection) error {
+	return conn.Schema().Create(ctx, chargesTable, func(table *schema.Blueprint) {
+		table.String("id", maxIdentifierLen).Primary()
+		table.String("tenant_id", maxIdentifierLen)
+		table.String("reference", maxReferenceLen)
+		table.String("description", maxDescriptionLen)
+		table.BigInteger("amount")
+		table.String("status", maxShortLen)
+		table.String("idempotency_key", maxKeyLen)
+		table.String("provider", maxShortLen)
+		table.String("provider_ref", maxIdentifierLen).Default("")
+		table.String("provider_status", maxShortLen).Default("")
+		table.String("checkout_url", maxURLLen).Default("")
+		table.String("method", maxShortLen).Default("")
+		table.Text("meta")
+		table.Timestamp("paid_at", 6).Nullable()
+		table.Timestamp("refunded_at", 6).Nullable()
+		table.String("created_by", maxIdentifierLen).Default("")
+		table.Timestamp("created_at", 6)
+		table.Timestamp("updated_at", 6)
+		table.Unique([]string{"tenant_id", "idempotency_key"}, chargeKeyIndex)
+		table.Index([]string{"provider", "provider_ref"}, "billing_charges_provider_ref_idx")
+		table.Index([]string{"tenant_id", "reference"}, "billing_charges_reference_idx")
+		table.Index([]string{"tenant_id", "created_at", "id"}, "billing_charges_tenant_created_idx")
+	})
+}
+
+// Down drops the table.
+func (createCharges) Down(ctx context.Context, conn migrations.Connection) error {
+	return conn.Schema().DropIfExists(ctx, chargesTable)
 }

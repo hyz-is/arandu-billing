@@ -1,5 +1,31 @@
 # Upgrade Guide
 
+## v0.5.0
+
+### One-off charges
+
+Run `aru migrate` for `20261130_0010_create_billing_charges`. It adds the table
+`billing_charges` and touches nothing else: an application that does not charge
+amounts of its own changes nothing and needs nothing.
+
+- `Provider` is unchanged. A gateway that collects charges implements
+  `ChargeProvider` and is listed in `Config.ChargeProviders`; one that also sells
+  plans is listed in both.
+- `BillingService.HandleNotification` is now a call to `Notify`. It answers the
+  same invoice for the same requests; for a notification about a charge it
+  answers a nil invoice and a nil error. The notification route answers
+  `{"id", "status"}` of the charge for a charge.
+- `Event` has a new field, `Charge`, nil for every event that is not
+  `charge.paid` or `charge.refunded`. A Listener that switches on `Event.Name`
+  keeps working; one that reads `Event.Invoice` or `Event.Plan` for every event
+  it is not told about already checks the name first.
+- `Config.Headless` installs the module without its screens: no view to publish
+  and `Providers` may be empty. An application that sells plans leaves it unset.
+- The policy has two actions more, `ChargesCreate` and `ChargesView`, answered
+  for the operator `OperatorFor(g)` derives and for nobody else. An application
+  that lists the module's actions in arandu-permission does not add them: no
+  group holds them.
+
 ## v0.4.0
 
 ### Units

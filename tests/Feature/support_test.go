@@ -159,8 +159,9 @@ func installWith(t *testing.T, extend extension) *world {
 		clock: &clock{now: time.Date(2026, 10, 23, 13, 0, 0, 0, time.UTC)}}
 	cfg := billing.Config{
 		Prefix: "/painel", AdminPrefix: "/admin/cobranca", Paths: billing.PortuguesePaths,
-		Providers: []billing.Provider{w.gateway, billing.ManualProvider{Instructions: "Pix para a chave da empresa."}},
-		Listener:  w.events.listen, Clock: w.clock.Now, Activity: activity.Logger(), Locale: "pt-BR",
+		Providers:       []billing.Provider{w.gateway, billing.ManualProvider{Instructions: "Pix para a chave da empresa."}},
+		ChargeProviders: []billing.ChargeProvider{w.gateway},
+		Listener:        w.events.listen, Clock: w.clock.Now, Activity: activity.Logger(), Locale: "pt-BR",
 		PublicURL: "https://app.example",
 	}
 	extra := activity.Migrations()

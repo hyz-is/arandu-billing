@@ -158,6 +158,12 @@ func TestEveryServiceMethodAuthorizesBeforeTheModel(t *testing.T) {
 			}
 			audited++
 
+			if delegate, ok := delegating[function.Name.Name]; ok {
+				if firstCallTo(function.Body, delegate) == token.NoPos {
+					t.Errorf("%s: %s is listed as delegating to %s and does not call it", source.path, function.Name.Name, delegate)
+				}
+				continue
+			}
 			decided := firstCallTo(function.Body, "Authorize")
 			reach := firstModelReach(function.Body)
 			if decided == token.NoPos {
@@ -183,8 +189,14 @@ func TestEveryServiceMethodAuthorizesBeforeTheModel(t *testing.T) {
 // Each is a way into the Model, so constructing any of them counts as reaching it.
 var generatedQueries = map[string]bool{
 	"Plans": true, "Coupons": true, "Subscriptions": true, "Invoices": true,
-	"Payments": true, "CouponUsages": true,
+	"Payments": true, "CouponUsages": true, "Charges": true,
 }
+
+// delegating are the exported Service methods that reach no Model themselves:
+// each only hands the request to the exported method named, which is audited
+// for the order of the Policy and the Model. A method listed here that stops
+// calling its delegate fails, so the list cannot grow into an exemption.
+var delegating = map[string]string{"HandleNotification": "Notify"}
 
 // firstModelReach is where a Service first constructs the generated query or
 // calls a promoted write terminal. Billings itself counts: moving only its

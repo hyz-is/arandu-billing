@@ -115,6 +115,16 @@ type Notification struct {
 	InvoiceID string
 	// Reference is the gateway's own identifier of the order or payment.
 	Reference string
+	// Ignore says the notification is authentic and about nothing this package
+	// acts on -- an event type the application did not ask for. It is answered
+	// as handled (200) and changes nothing, so a gateway that posts more than the
+	// application listens to is never told to retry. A Provider sets it only
+	// after authenticating the request: an unverified one is ErrBadNotification.
+	Ignore bool
+	// ChargeID is the order number a one-off charge's checkout was given: the
+	// Charge's ID, when the gateway echoes it back. A ChargeProvider's
+	// notification names the charge by it, or by Reference alone.
+	ChargeID string
 	// SubscriptionRef is the gateway's identifier of the subscription the
 	// notification is about, when the gateway holds subscriptions of its own.
 	// With a Reference and no invoice that has it, it names the subscription
@@ -183,6 +193,108 @@ type PaymentStatus struct {
 	// PaidAt is when it was paid; zero is now.
 	PaidAt time.Time
 	// Raw is the gateway's own word for the state, recorded on the invoice.
+	Raw string
+}
+
+// ChargeProvider is a payment gateway as one-off charges use it: a checkout for
+// an amount the application computed, the notification it posts, and the
+// answer to where one charge stands.
+//
+// It is a contract of its own, beside Provider, because a gateway that only
+// collects charges has no plan, invoice or subscription to implement. A gateway
+// that sells both is handed to Config.Providers and Config.ChargeProviders, and
+// the one value serves both.
+//
+// What the package does with the answers is what it does for invoices:
+//
+//   - CreateChargeCheckout is called once per charge, after the charge is
+//     saved, with the amount the application fixed. The same IdempotencyKey is
+//     the same order at the gateway, so a charge asked for again never opens a
+//     second checkout. The checkout must carry no discount of the gateway's
+//     own: only StatePaid with exactly the charge's Amount confirms it.
+//   - ParseNotification reads what the gateway posted, and authenticates it
+//     first: the signature over the raw body is the first thing it asks. Nothing
+//     in the notification is trusted beyond naming the charge.
+//   - QueryCharge is asked before anything is confirmed, so a forged
+//     notification confirms nothing.
+//   - A charge is confirmed once, and refunded once, however often and in
+//     whatever order the gateway posts.
+type ChargeProvider interface {
+	// Name is the provider's stable name: what Charge.Provider records, and the
+	// last segment of its notification address. Lowercase letters, digits, -
+	// and _.
+	Name() string
+
+	// CreateChargeCheckout asks the gateway for a payment page for one charge.
+	CreateChargeCheckout(ctx context.Context, req ChargeCheckoutRequest) (Checkout, error)
+
+	// ParseNotification reads the request the gateway posted to the
+	// notification address. A request it does not recognise, or whose signature
+	// does not verify, returns an error that wraps ErrBadNotification, and the
+	// address answers 400.
+	ParseNotification(r *http.Request) (Notification, error)
+
+	// QueryCharge asks the gateway again where one charge's payment stands.
+	QueryCharge(ctx context.Context, q ChargeCheck) (ChargeReport, error)
+}
+
+// ChargeCheckoutRequest is what a ChargeProvider is asked to collect.
+type ChargeCheckoutRequest struct {
+	// ChargeID is the order number: what the notification will name.
+	ChargeID string
+	// Tenant is the account that pays.
+	Tenant string
+	// Reference is what the application charges for, in its own words.
+	Reference string
+	// Description is the line the customer reads on the gateway's page.
+	Description string
+	// Amount is what is charged, in centavos of BRL. The customer cannot change
+	// it, and no discount of the gateway applies to it.
+	Amount int64
+	// IdempotencyKey names this charge at the gateway: asking twice with it
+	// answers the first checkout.
+	IdempotencyKey string
+	// Customer is who pays, as the application filled it in.
+	Customer Customer
+	// ReturnURL and CancelURL are where the gateway sends the customer back
+	// after paying and after giving up, when the application named them.
+	ReturnURL, CancelURL string
+	// ExpiresIn is how long the checkout stays payable; zero is the gateway's
+	// own default.
+	ExpiresIn time.Duration
+	// Meta is what the application attached to the charge.
+	Meta Meta
+}
+
+// ChargeCheck is what QueryCharge is asked about.
+type ChargeCheck struct {
+	// ChargeID is the order number.
+	ChargeID string
+	// Reference is the gateway's identifier, the one the checkout or the
+	// notification gave: the checkout's before a payment, the order's after.
+	Reference string
+	// Amount is what the charge asks for, in centavos.
+	Amount int64
+	// Notification is what was posted, when the query follows one.
+	Notification *Notification
+}
+
+// ChargeReport is a gateway's answer about one charge's payment.
+type ChargeReport struct {
+	// State is where the payment stands. StateRefunded says it was paid and
+	// all of it was given back; a partial refund is reported as StatePaid.
+	State PaymentState
+	// Amount is what the gateway received, in centavos: the order's value less
+	// any discount the gateway applied. Only an Amount equal to the charge's
+	// confirms it.
+	Amount int64
+	// Method is how: "credit_card", "debit_card", "pix", "boleto".
+	Method string
+	// Reference is the gateway's identifier of the order.
+	Reference string
+	// PaidAt is when it was paid; zero is now.
+	PaidAt time.Time
+	// Raw is the gateway's own word for the state, recorded on the charge.
 	Raw string
 }
 

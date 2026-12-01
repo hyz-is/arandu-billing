@@ -39,6 +39,9 @@ func missing(err error) bool {
 //     charge the subscription already pays for answers a nil invoice and a nil
 //     error.
 //
+// A gateway that is a ChargeProvider only answers a nil invoice and a nil
+// error for a notification about a charge: Notify answers the charge.
+//
 // Nothing the notification says is believed about money, but its state and
 // units are taken as the Provider read them: a Provider authenticates what the
 // gateway posted, in ParseNotification, before it returns it.
@@ -47,17 +50,13 @@ func missing(err error) bool {
 // not recognise wraps ErrBadNotification; an invoice or subscription that is
 // not there, or a provider that is not configured, is ErrNotFound.
 func (s *BillingService) HandleNotification(ctx context.Context, providerName string, r *http.Request) (*Invoice, error) {
-	provider := s.providers[providerName]
-	if provider == nil {
-		return nil, ErrNotFound
-	}
-	n, err := provider.ParseNotification(r)
-	if err != nil {
-		if errors.Is(err, ErrBadNotification) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %v", ErrBadNotification, err)
-	}
+	out, err := s.Notify(ctx, providerName, r)
+	return out.Invoice, err
+}
+
+// invoiceNotified is HandleNotification once the provider has read the request:
+// what a notification about an invoice or a subscription does.
+func (s *BillingService) invoiceNotified(ctx context.Context, provider Provider, providerName string, n *Notification) (*Invoice, error) {
 	id, reference := strings.TrimSpace(n.InvoiceID), strings.TrimSpace(n.Reference)
 	n.SubscriptionRef = strings.TrimSpace(n.SubscriptionRef)
 	if id == "" && reference == "" {
@@ -72,7 +71,7 @@ func (s *BillingService) HandleNotification(ctx context.Context, providerName st
 		if n.SubscriptionRef == "" {
 			return nil, fmt.Errorf("%w: it names no subscription", ErrBadNotification)
 		}
-		return nil, s.subscriptionStated(ctx, providerName, &n)
+		return nil, s.subscriptionStated(ctx, providerName, n)
 	}
 	probe, err := security.Authorize(ctx, s.policy, systemSubject(lookupTenant), PaymentsConfirm, Account{})
 	if err != nil {
@@ -90,7 +89,7 @@ func (s *BillingService) HandleNotification(ctx context.Context, providerName st
 		// after the confirmation replaced the invoice's provider reference.
 		row, err = everytenant.Invoices(s.db).Where("provider", "=", providerName).Where("charge_ref", "=", reference).FirstOrFail(ctx, probe)
 		if err != nil && missing(err) {
-			return s.renewalCharged(ctx, provider, &n)
+			return s.renewalCharged(ctx, provider, n)
 		}
 	}
 	if err != nil {
@@ -105,7 +104,7 @@ func (s *BillingService) HandleNotification(ctx context.Context, providerName st
 	if err != nil {
 		return nil, notFound(err)
 	}
-	return s.settle(ctx, g, who, provider, inv, &n)
+	return s.settle(ctx, g, who, provider, inv, n)
 }
 
 // RefreshInvoice asks the gateway again where one of the account's invoices

@@ -53,7 +53,12 @@
         "value": "Valor",
         "subscription": "Assinatura",
         "invoice": "Fatura",
-        "sort": "Ordenação"
+        "sort": "Ordenação",
+        "amount": "Valor",
+        "key": "Chave",
+        "return_url": "Endereço de retorno",
+        "cancel_url": "Endereço de cancelamento",
+        "expires_in": "Validade"
     },
     "screen": {
         "plans_title": "Planos",
@@ -192,7 +197,11 @@
         "subscription_cancel_withdrawn": "Cancelamento desfeito",
         "subscription_moved": "Situação da assinatura alterada",
         "subscription_started": "Teste iniciado",
-        "subscription_units_changed": "Unidades alteradas"
+        "subscription_units_changed": "Unidades alteradas",
+        "charge_created": "Cobrança avulsa criada",
+        "charge_paid": "Cobrança avulsa paga",
+        "charge_failed": "Pagamento da cobrança avulsa recusado",
+        "charge_refunded": "Cobrança avulsa reembolsada"
     },
     "validation": {
         "summary": ":field: :message",
@@ -236,6 +245,8 @@
         "invoice_paid": "Esta fatura já está paga.",
         "sort": "Esta lista não pode ser ordenada por esta coluna.",
         "amount": "Informe um valor como 199,90.",
-        "date": "Informe uma data."
+        "date": "Informe uma data.",
+        "url": "Informe um endereço http ou https completo.",
+        "key_reused": "Esta chave já foi usada em outra cobrança."
     }
 }

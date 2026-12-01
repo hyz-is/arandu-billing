@@ -20,6 +20,11 @@ invoice is confirmed once. Each application implements its gateway as a service
 of its own, over its own client and merchant account, and hands it to `New` in
 `Config.Providers`.
 
+One-off charges follow the same rule through `ChargeProvider`: the gateway is the
+application's, the package asks it for a checkout, asks it again before it
+believes a notification, and keeps no balance -- the Listener deposits what a
+paid charge is worth in arandu-wallet.
+
 So no gateway's code, stub, configuration field, environment variable or
 documentation as a built-in belongs in this repository. Once other projects
 depend on the module, removing a gateway from it would break them; a gateway
@@ -91,12 +96,12 @@ this one must prove about itself it proves in its own suite or nowhere.
 
 | | measured with |
 | --- | --- |
-| 24 Go files in the package at the root, six of them generated | `ls *.go` |
+| 26 Go files in the package at the root, seven of them generated | `ls *.go` |
 | `internal/everytenant`: the Global read models, after the policy | `ls internal/everytenant` |
 | `billingtest`: the in-memory gateway; `walletcredit`: the optional arandu-wallet adapter | `ls billingtest walletcredit` |
 | 22 routes behind a session, one notification address without | `grep -c '{get\|{post\|{del' paths.go` |
-| 14 actions the policy answers about | `grep -cE '^\t[A-Za-z]+ +security.Action = ' policy.go` |
-| 9 migrations | `grep -c 'GetName() string' module.go` |
+| 16 actions the policy answers about | `grep -cE '^\t[A-Za-z]+ +security.Action = ' policy.go` |
+| 10 migrations | `grep -c 'GetName() string' module.go` |
 
 The layout is by role rather than by layer:
 
@@ -112,6 +117,7 @@ provider.go             the gateway contract, and the gateway-free ManualProvide
 policy.go               who may do what
 service.go              the catalogue: plans and coupons
 subscription_service.go checkout, trial, renewal, cancellation, the sweep
+charge_service.go       one-off charges: an amount the application computed, Notify, refund
 payment_service.go      notifications, confirmation, manual payments
 gateway_service.go      what a gateway does on its side: renewals it charges, states, units
 listing.go              the server-side pages the data tables read
